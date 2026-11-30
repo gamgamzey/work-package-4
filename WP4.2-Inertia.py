@@ -86,3 +86,5 @@ def compute_torsional_constant_j(L_B: float, L_RS: float, L_FS: float) -> float:
 
     numerator = 4.0 * (L_B**2) * ((L_RS + delta / 2.0) ** 2)
     return numerator / denom_base
+
+#hello
