@@ -102,7 +102,7 @@ def N_prime(y):
 #TODO: change these dummy values later!
 W_wing = 0.07 * W #wing weight
 x_ac_frac = 0.25 #aerodynamic center frac.
-x_ea_frac = 0.3 #elastic (so shear) center frac.
+x_ea_frac = 0.3 #elastic (so shear) center frac. (the only one that is still a dummy)
 x_cg_frac = 0.4 #center of gravity frac.
 
 #Overleaf for all functions below!
