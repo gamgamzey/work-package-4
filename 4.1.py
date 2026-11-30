@@ -47,7 +47,8 @@ S_ref = 2 * quad(c_func, 0, b_half)[0] #Overleaf!
 #TODO: how do i get these dummy values? Anna said they'll come later
 n = 2.924 #load factor
 W = 85064.472 #aircraft weight
-q = 1 #dynamic pressure
+V_e = 78.20 #equivalent speed, might change
+q = 1/2 * 1.225 * V_e**2 #dynamic pressure
 
 #1. wing design load coefficient
 CL_des = n * W /(q * S_ref) #Overleaf!
