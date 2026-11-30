@@ -101,7 +101,7 @@ def N_prime(y):
 #inputs: dummy inertial load distribution and chordwise positions
 #TODO: change these dummy values later!
 W_wing = 0.1 * W #wing weight
-x_ac_frac = 0.2 #aerodynamic center frac.
+x_ac_frac = 0.25 #aerodynamic center frac.
 x_ea_frac = 0.3 #elastic (so shear) center frac.
 x_cg_frac = 0.4 #center of gravity frac.
 
