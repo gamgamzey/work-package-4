@@ -86,18 +86,3 @@ def compute_torsional_constant_j(L_B: float, L_RS: float, L_FS: float) -> float:
 
     numerator = 4.0 * (L_B**2) * ((L_RS + delta / 2.0) ** 2)
     return numerator / denom_base
-
-
-if __name__ == "__main__":
-    t = 2.0
-    L_B = 50.0
-    L_RS = 30.0
-    L_FS = 40.0
-    n_t = 4
-    n_b = 4
-    A_s = 15.0
-
-    z_val = compute_z_tilde(t, L_B, L_RS, L_FS)
-    print(f"z_tilde = {z_val}")
-    print(f"I_xx    = {compute_i_xx(t, L_B, L_RS, L_FS, z_val, n_t, n_b, A_s)}")
-    print(f"J       = {compute_torsional_constant_j(L_B, L_RS, L_FS)}")
