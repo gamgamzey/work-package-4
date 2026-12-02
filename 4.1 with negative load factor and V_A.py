@@ -149,9 +149,12 @@ T_plot = np.array([T(y) for y in y_plot])
 
 fig, ax = plt.subplots(3, 1, sharex=True)
 ax[0].plot(y_plot, S_plot); ax[0].set_ylabel("Shear [N]")
+ax[0].set_xlabel("y [m]")
 ax[1].plot(y_plot, M_plot); ax[1].set_ylabel("Moment [Nm]")
+ax[1].set_xlabel("y [m]")
 ax[2].plot(y_plot, T_plot); ax[2].set_ylabel("Torque [Nm]")
 ax[2].set_xlabel("y [m]")
+plt.tight_layout()
 plt.show()
 
 print("hey")
