@@ -45,9 +45,9 @@ S_ref = 2 * quad(c_func, 0, b_half)[0] #Overleaf!
 #NOTE TO SELF: the quad function returns a tuple, gotta take the first item
 
 #TODO: how do i get these dummy values? Anna said they'll come later
-n = 2.924 #load factor
+n = -1 #load factor
 W = 85064.472 #aircraft weight
-V_e = 78.20 #equivalent speed, might change
+V_e = 97.2 #equivalent speed, might change
 q = 1/2 * 1.225 * V_e**2 #dynamic pressure
 
 #1. wing design load coefficient
@@ -141,3 +141,18 @@ def M(y): #moment
 
 def T(y): #torque
     return quad(t_dist, y, b_half)[0]
+
+y_plot = np.linspace(0, b_half, 200)
+S_plot = np.array([S(y) for y in y_plot])
+M_plot = np.array([M(y) for y in y_plot])
+T_plot = np.array([T(y) for y in y_plot])
+
+fig, ax = plt.subplots(3, 1, sharex=True)
+ax[0].plot(y_plot, S_plot); ax[0].set_ylabel("Shear [N]")
+ax[1].plot(y_plot, M_plot); ax[1].set_ylabel("Moment [Nm]")
+ax[2].plot(y_plot, T_plot); ax[2].set_ylabel("Torque [Nm]")
+ax[2].set_xlabel("y [m]")
+plt.show()
+
+print("hey")
+#print(q)
