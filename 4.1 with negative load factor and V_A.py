@@ -37,7 +37,6 @@ Cm10_func = interp1d(y10, cm10, kind="cubic", fill_value="extrapolate")
 
 #part 2: Load Scaling
 
-#dummy values (where do i get the rest of these from?)
 b_half = 9.10
 b = 2 * b_half
 S_ref = 2 * quad(c_func, 0, b_half)[0] #Overleaf!
@@ -101,9 +100,14 @@ def N_prime(y):
 
 #inputs: dummy inertial load distribution and chordwise positions
 #TODO: change these dummy values later!
+g = 9.81
 W_wing = 0.06954 * W #wing weight
+m_mlg = 193.0 #main landing gear mass from WP3 (single leg mass!)
+y_mlg = 2.30 #spanwise location of mlg
 x_ac_frac = 0.25 #aerodynamic center frac.
-x_ea_frac = 0.3 #elastic (so shear) center frac. (the only one that is still a dummy)
+x_ea_frac = 0.425 #midpoint btwn. 0.15c and 0.70c for now, part 4 can't give a definitive
+#result yet bc we don't have a wing box shape.
+#elastic (so shear) center frac. (the only one that is still a dummy)
 x_cg_frac = 0.4 #center of gravity frac.
 
 #Overleaf for all functions below!
@@ -122,6 +126,9 @@ def x_ea(y):
 def x_cg(y):
     return x_cg_frac * c_func(y)
 
+def x_mlg(y):
+    return 0.70 * c_func(y) #mounted to rear spar at 0.70c
+
 #net distributed vertical load
 def qz(y):
     return N_prime(y) - n * w_inertial(y)
@@ -130,17 +137,30 @@ def qz(y):
 def t_dist(y):
     return M_prime(y) + N_prime(y) * (x_ea(y) - x_ac(y)) - n * w_inertial(y) * (x_ea(y) - x_cg(y))
 
+#point load and torque for mlg at y = 2.30m
+p_mlg = n * m_mlg * g
+t_mlg = n * m_mlg * g * (x_ea(y_mlg) - x_mlg(y_mlg))
+
 #integrating distributed loads to get shear, bending moment and torsion
 def S(y): #shear
-    return quad(qz, y, b_half)[0]
+    s_val = quad(qz, y, b_half)[0]
+    if y <= y_mlg:
+        s_val -= p_mlg
+    return s_val
 
-def M(y): #moment
+def M(y):  #moment
     def moment_integrand(theta):
         return (theta - y) * qz(theta)
-    return quad(moment_integrand, y, b_half)[0]
+    m_val = quad(moment_integrand, y, b_half)[0]
+    if y <= y_mlg:
+        m_val -= p_mlg * (y_mlg - y)
+    return m_val
 
-def T(y): #torque
-    return quad(t_dist, y, b_half)[0]
+def T(y):  #torque
+    t_val = quad(t_dist, y, b_half)[0]
+    if y <= y_mlg:
+        t_val -= t_mlg
+    return t_val
 
 y_plot = np.linspace(0, b_half, 200)
 S_plot = np.array([S(y) for y in y_plot])
