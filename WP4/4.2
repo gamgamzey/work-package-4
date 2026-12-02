@@ -1,0 +1,646 @@
+"""
+AE2111-I WP4: Wing-Box Stiffness, Internal Loads & Design Sizing
+Single-cell trapezoidal wing box with uniform wall thickness and continuous full-span stringers.
+
+Usage:
+    Run in the same directory as the XFLR5 exports:
+        python wingbox_continuous.py [--no-plots]
+"""
+
+from pathlib import Path
+import argparse
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.interpolate import interp1d, CubicSpline
+from scipy.integrate import quad, quad_vec
+
+
+# ==============================================================================
+# 1. AIRCRAFT, MATERIAL & DESIGN CONSTANTS
+# ==============================================================================
+
+# Environment & Gravity
+GRAVITY = 9.80665        # [m/s^2]
+RHO0 = 1.225             # [kg/m^3] Sea-level air density
+
+# Mass Breakdown (WP3 Table 5.3)
+MTOM = 8677.0            # [kg] Maximum Take-Off Mass
+OEM = 5083.0             # [kg] Operating Empty Mass
+PAYLOAD = 1010.0         # [kg] Design Payload
+FUEL_FULL = 2584.0       # [kg] Full Fuel Mass
+
+# Wing Geometry
+B = 18.23                # [m] Total wingspan
+L = B / 2.0              # [m] Half-span
+C_ROOT = 3.11            # [m] Root chord
+TAPER = 0.363            # [-] Taper ratio (c_tip / c_root)
+S_REF = 38.69            # [m^2] Reference wing area
+AR = 8.59                # [-] Aspect ratio
+SWEEP = np.radians(10.56)# [rad] Quarter-chord sweep
+
+# Speeds & Load Factors
+Q_CRUISE = 5785.0        # [Pa] Cruise dynamic pressure
+V_C_EAS = np.sqrt(2.0 * Q_CRUISE / RHO0)  # [m/s] Design cruise EAS
+V_D_EAS = V_C_EAS / 0.8                   # [m/s] Design dive EAS
+
+N_POS = min(3.8, max(2.5, 2.1 + 24000.0 / (MTOM / 0.45359237 + 10000.0)))  # Positive limit load factor
+N_NEG = -1.0             # Negative limit load factor
+SAFETY = 1.5             # Ultimate load safety factor (Appendix E)
+STIFFNESS_AT_ULTIMATE = True  # Evaluate deflection & twist at ultimate loads (conservative)
+
+# Aerodynamic & Structural Geometry (WP4 Sec 3.1)
+CL_MAX = 1.717
+X_AC = 0.25              # [-] Aerodynamic center (quarter-chord)
+X_F, X_R = 0.15, 0.70    # [-] Front and rear spar chordwise positions
+
+# Material Properties (Aluminum Alloy)
+E = 72.4e9               # [Pa] Young's modulus
+G = 27.0e9               # [Pa] Shear modulus
+RHO_MATERIAL = 2780.0    # [kg/m^3] Material density
+
+# Provisional Structural & Inertia Parameters
+L_FS_ROOT = 0.37         # [m] Front spar height at root
+L_RS_ROOT = 0.26         # [m] Rear spar height at root
+A_STR = 1.5e-4           # [m^2] Cross-sectional area per stringer
+
+MAIN_GEAR_MASS = 386.0   # [kg] Main landing gear mass (both sides)
+MAIN_GEAR_Y = 2.30       # [m] Spanwise location of main landing gear
+MAIN_GEAR_X = X_R        # [-] Chordwise location of main landing gear
+
+# Empirical dry wing mass estimate (WP3 Eq 4.32, converted lb -> kg)
+WING_DRY_MASS = (
+    0.036
+    * (S_REF / 0.09290304) ** 0.758
+    * (FUEL_FULL / 0.45359237) ** 0.0035
+    * (AR / np.cos(SWEEP) ** 2) ** 0.6
+    * (Q_CRUISE / 47.88025898) ** 0.006
+    * TAPER ** 0.04
+    * (14.0 / np.cos(SWEEP)) ** (-0.3)
+    * (3.75 * MTOM / 0.45359237) ** 0.49
+    * 0.45359237
+)
+
+# Stiffness Constraints & Design Search Bounds
+THETA_LIMIT = 10.0       # [deg] Max allowable tip twist
+DEFL_LIMIT = 0.15 * B    # [m] Max allowable tip deflection (15% of total span)
+
+T_MIN = 0.0008           # [m] Minimum wall thickness (0.8 mm)
+T_MAX = 0.030            # [m] Maximum wall thickness (30.0 mm)
+T_STEP = 0.0001          # [m] Wall thickness step size (0.1 mm)
+MIN_N, MAX_N = 1, 40     # [-] Min and max stringers per skin
+GRID_SIZE = 121          # [-] Spanwise grid points for plotting
+
+HERE = Path(__file__).resolve().parent
+
+
+# ==============================================================================
+# 2. GEOMETRY & XFLR5 DATA IMPORT
+# ==============================================================================
+
+def chord(y):
+    """Returns local wing chord [m] at spanwise station y [m]."""
+    return C_ROOT * (1.0 - (1.0 - TAPER) * np.asarray(y) / L)
+
+
+def read_xflr5_export(alpha_deg):
+    """Reads XFLR5 spanwise export and returns global CL, stations, and cubic splines."""
+    filepath = HERE / f"MainWing_a={alpha_deg:.2f}_v=10.00ms.txt"
+    lines = filepath.read_text().splitlines()
+
+    global_cl = float(next(line.split("=")[1].strip() for line in lines if line.startswith("CL ")))
+    start_idx = next(i for i, line in enumerate(lines) if "y-span" in line) + 1
+    end_idx = next(i for i in range(start_idx, len(lines)) if not lines[i].strip())
+
+    raw_data = np.array([list(map(float, line.split())) for line in lines[start_idx:end_idx]])
+    assert raw_data.shape == (38, 12), f"Unexpected table shape in {filepath.name}"
+
+    right_wing = raw_data[raw_data[:, 0] > 0]
+    y_stations = right_wing[:, 0]
+
+    cl_spline = interp1d(y_stations, right_wing[:, 3], kind="cubic", fill_value="extrapolate")
+    icd_spline = interp1d(y_stations, right_wing[:, 5], kind="cubic", fill_value="extrapolate")
+    cm_spline = interp1d(y_stations, right_wing[:, 7], kind="cubic", fill_value="extrapolate")
+
+    return global_cl, y_stations, cl_spline, icd_spline, cm_spline
+
+
+# ==============================================================================
+# 3. TRAPEZOIDAL WING-BOX CROSS-SECTION PROPERTIES
+# ==============================================================================
+
+def compute_section_properties(scale, t_wall, n_stringers, L_fs0, L_rs0, L_box0):
+    """
+    Computes cross-sectional properties for a single-cell trapezoidal wing box
+    with uniform wall thickness t_wall and n_stringers point stringers per skin.
+
+    Coordinate origin (x=0, z=0) is at the bottom-rear corner:
+        x positive aft, z positive upward.
+    """
+    scale = np.atleast_1d(scale).astype(float)
+    L_fs = L_fs0 * scale
+    L_rs = L_rs0 * scale
+    L_box = L_box0 * scale
+    delta = L_fs - L_rs
+    L_bottom = np.hypot(L_box, delta)
+
+    perimeter = L_fs + L_rs + L_box + L_bottom
+    A_wall = t_wall * perimeter
+
+    # First and second moments of the walls about the bottom-rear origin
+    Qz_wall = t_wall * (L_rs * L_box + L_rs**2 - 0.5 * delta**2 - 0.5 * delta * L_bottom)
+    Qx_wall = -t_wall * L_box * (L_fs + 0.5 * (L_box + L_bottom))
+
+    Ixx_origin_wall = t_wall * (
+        (2.0 * L_rs**3 + delta**3) / 3.0
+        + L_box * L_rs**2
+        + (delta**2 * L_bottom) / 3.0
+    )
+    Izz_origin_wall = t_wall * L_box**2 * (L_fs + (L_box + L_bottom) / 3.0)
+
+    # Equally spaced stringer positions along top and bottom skins (excluding corners)
+    u = np.arange(1, n_stringers + 1) / (n_stringers + 1)
+    x_str = -L_box[:, None] * (1.0 - u)
+    z_top = np.broadcast_to(L_rs[:, None], x_str.shape)
+    z_bot = -delta[:, None] * (1.0 - u)
+
+    # Combined neutral axis (NA) and horizontal centroid / shear center (x_bar)
+    A_total = A_wall + 2.0 * n_stringers * A_STR
+    NA = (Qz_wall + A_STR * np.sum(z_top + z_bot, axis=1)) / A_total
+    x_bar = (Qx_wall + 2.0 * A_STR * np.sum(x_str, axis=1)) / A_total
+
+    # Second moments of area via parallel-axis theorem
+    Ixx_wall = Ixx_origin_wall - 2.0 * NA * Qz_wall + A_wall * NA**2
+    Ixx_str = A_STR * np.sum((z_top - NA[:, None]) ** 2 + (z_bot - NA[:, None]) ** 2, axis=1)
+    Ixx = Ixx_wall + Ixx_str
+    Izz = Izz_origin_wall + 2.0 * A_STR * np.sum(x_str**2, axis=1) - A_total * x_bar**2
+
+    # Bredt-Batho torsional constant (unaffected by point-area stringers)
+    A_enclosed = L_box * (L_rs + 0.5 * delta)
+    J_torsion = 4.0 * t_wall * A_enclosed**2 / perimeter
+
+    return {
+        "Ixx": Ixx,
+        "Ixx_wall": Ixx_wall,
+        "Ixx_str": Ixx_str,
+        "Izz": Izz,
+        "J": J_torsion,
+        "NA": NA,
+        "x_bar": x_bar,
+        "A_total": A_total,
+        "A_wall": A_wall,
+        "A_enc": A_enclosed,
+        "perimeter": perimeter,
+        "L_fs": L_fs,
+        "L_rs": L_rs,
+        "L_B": L_box,
+    }
+
+
+def verify_section_equations(L_fs, L_rs, L_box):
+    """Cross-checks analytical section formulas against a wall-by-wall Steiner sum."""
+    for scale in (1.0, 0.7, TAPER):
+        f, r, w = scale * np.array([L_fs, L_rs, L_box])
+        d, t = f - r, 0.003
+        l_bot = np.hypot(w, d)
+        perim = f + r + w + l_bot
+
+        bare = compute_section_properties(scale, t, 0, L_fs, L_rs, L_box)
+        na_hand = (r * w + r**2 - 0.5 * d**2 - 0.5 * d * l_bot) / perim
+        ixx_hand = t * ((2.0 * r**3 + d**3) / 3.0 + w * r**2 + (d**2 * l_bot) / 3.0 - perim * na_hand**2)
+        j_hand = 4.0 * t * w**2 * (r + 0.5 * d) ** 2 / perim
+
+        np.testing.assert_allclose(bare["Ixx"], ixx_hand, rtol=1e-12)
+        np.testing.assert_allclose(bare["J"], j_hand, rtol=1e-12)
+
+        for n_str in (0, 1, 6):
+            sec = compute_section_properties(scale, t, n_str, L_fs, L_rs, L_box)
+            z_na = sec["NA"][0]
+            areas = t * np.array([f, r, w, l_bot])
+            z_centroids = np.array([(r - d) / 2.0, r / 2.0, r, -d / 2.0])
+            i_local = t * np.array([f**3, r**3, 0.0, l_bot * d**2]) / 12.0
+            u = np.arange(1, n_str + 1) / (n_str + 1)
+
+            ixx_direct = (
+                np.sum(i_local + areas * (z_centroids - z_na) ** 2)
+                + A_STR * np.sum((r - z_na) ** 2 + (-d * (1.0 - u) - z_na) ** 2)
+            )
+            np.testing.assert_allclose(sec["Ixx"], ixx_direct, rtol=1e-12)
+
+    print("Verification: Wing-box cross-section equations PASS.")
+
+
+# ==============================================================================
+# 4. LOAD CASES & INTERNAL LOADS (SHEAR & BENDING MOMENT)
+# ==============================================================================
+
+def build_load_cases(CL0, CL10, stations, cl0, cl10, cd0, cd10, cm0, cm10, S_geom, C2_int):
+    """Generates sizing load cases across mass states and integrates spanwise S(y) and M(y)."""
+    mass_states = [
+        ("OEW", OEM, 0.0),
+        ("ZFW", OEM + PAYLOAD, 0.0),
+        ("MTOM", MTOM, FUEL_FULL),
+    ]
+    load_cases = []
+
+    for state_name, mass, fuel_mass in mass_states:
+        v_stall = np.sqrt(2.0 * mass * GRAVITY / (RHO0 * S_REF * CL_MAX))
+        v_maneuver = v_stall * np.sqrt(N_POS)
+
+        # Corner points + intermediate points along upper/lower load boundaries
+        points = [
+            ("A", N_POS, v_maneuver),
+            ("C+", N_POS, V_C_EAS),
+            ("D", N_POS, V_D_EAS),
+            ("H", -1.0, v_stall),
+            ("F", -1.0, V_C_EAS),
+            ("D0", 0.0, V_D_EAS),
+        ]
+        for idx, frac in enumerate([0.25, 0.50, 0.75], start=1):
+            points.extend([
+                (f"AD{idx}", N_POS, v_maneuver + frac * (V_D_EAS - v_maneuver)),
+                (f"HF{idx}", -1.0, v_stall + frac * (V_C_EAS - v_stall)),
+                (f"FD{idx}", -1.0 + frac, V_C_EAS + frac * (V_D_EAS - V_C_EAS)),
+            ])
+
+        for label, n_factor, v_eas in points:
+            q_dyn = 0.5 * RHO0 * v_eas**2
+            cl_target = n_factor * mass * GRAVITY / (q_dyn * S_REF)
+            interp_ratio = (cl_target - CL0) / (CL10 - CL0)
+            alpha_rad = np.radians(10.0 * interp_ratio)
+
+            def aero_loads(y, r=interp_ratio, q=q_dyn, alpha=alpha_rad):
+                c = chord(y)
+                a0, a10 = cl0(y), cl10(y)
+                cl = a0 + r * (a10 - a0)
+                cd = cl * ((1.0 - r) * cd0(y) / a0 + r * cd10(y) / a10)
+                cm = cm0(y) + r * (cm10(y) - cm0(y))
+
+                lift_prime = q * c * cl
+                drag_prime = q * c * cd
+                moment_prime = q * c**2 * cm
+                normal_prime = q * c * (cl * np.cos(alpha) + cd * np.sin(alpha))
+                return lift_prime, drag_prime, moment_prime, normal_prime
+
+            def w_dry(y, n=n_factor):
+                return n * GRAVITY * WING_DRY_MASS * chord(y) / S_geom
+
+            def w_fuel(y, n=n_factor, fuel=fuel_mass):
+                return n * GRAVITY * fuel * chord(y) ** 2 / C2_int
+
+            gear_force = n_factor * GRAVITY * MAIN_GEAR_MASS / 2.0
+
+            def net_vertical_load(y, aero=aero_loads, wd=w_dry, wf=w_fuel):
+                return aero(y)[3] - wd(y) - wf(y)
+
+            # Fast spline integration for shear S(y) and bending moment M(y)
+            nodes = np.unique(np.r_[np.linspace(0.0, L, 161), stations])
+            w_spline = CubicSpline(nodes, net_vertical_load(nodes))
+            F_int = w_spline.antiderivative()
+            FF_int = F_int.antiderivative()
+
+            def shear_S(y, F=F_int, gear=gear_force):
+                return F(L) - F(y) - gear * (np.asarray(y) < MAIN_GEAR_Y)
+
+            def moment_M(y, F=F_int, FF=FF_int, gear=gear_force):
+                return -(L - y) * F(L) + FF(L) - FF(y) + gear * np.maximum(MAIN_GEAR_Y - y, 0.0)
+
+            # Cross-check root shear and moment against direct adaptive quadrature
+            direct_S0 = quad(net_vertical_load, 0.0, L, points=stations.tolist(), epsabs=1e-5)[0] - gear_force
+            direct_M0 = -quad(lambda y: y * net_vertical_load(y), 0.0, L, points=stations.tolist(), epsabs=1e-5)[0] + gear_force * MAIN_GEAR_Y
+            np.testing.assert_allclose([shear_S(0.0), moment_M(0.0)], [direct_S0, direct_M0], rtol=2e-5, atol=0.05)
+
+            total_lift = 2.0 * quad(lambda y: aero_loads(y)[0], 0.0, L, points=stations.tolist())[0]
+
+            load_cases.append({
+                "name": f"{state_name}-{label}",
+                "mass": mass,
+                "fuel": fuel_mass,
+                "n": n_factor,
+                "ve": v_eas,
+                "q": q_dyn,
+                "CL": cl_target,
+                "alpha": np.degrees(alpha_rad),
+                "S": shear_S,
+                "M": moment_M,
+                "lift": total_lift,
+            })
+
+    return load_cases
+
+
+# ==============================================================================
+# 5. CANDIDATE DESIGN EVALUATION & ITERATIVE SIZING
+# ==============================================================================
+
+def evaluate_design(t_wall, n_stringers, load_cases, stations, CL0, CL10, cl0, cl10, cd0, cd10, cm0, cm10, C2_int, L_box0, load_factor):
+    """Evaluates torsion, tip deflection, tip twist, and mass for a given (t_wall, n_stringers) design."""
+    n_str = int(n_stringers)
+
+    def get_section(y):
+        props = compute_section_properties(chord(y) / C_ROOT, t_wall, n_str, L_FS_ROOT, L_RS_ROOT, L_box0)
+        return {k: v[0] for k, v in props.items()}
+
+    def elastic_axis(y):
+        return X_R * chord(y) + get_section(y)["x_bar"]
+
+    def fuel_cg_x(y):
+        return X_F * chord(y) + (X_R - X_F) * chord(y) * (L_FS_ROOT + 2.0 * L_RS_ROOT) / (3.0 * (L_FS_ROOT + L_RS_ROOT))
+
+    # Vectorized aerodynamic parameters across all 45 load cases
+    q_vec = np.array([lc["q"] for lc in load_cases])
+    r_vec = np.array([(lc["CL"] - CL0) / (CL10 - CL0) for lc in load_cases])
+    alpha_vec = np.radians([lc["alpha"] for lc in load_cases])
+    nf_vec = np.array([lc["n"] * GRAVITY * lc["fuel"] / C2_int for lc in load_cases])
+
+    def aero_vectorized(y):
+        c = chord(y)
+        a0, a10 = cl0(y), cl10(y)
+        cl = a0 + r_vec * (a10 - a0)
+        cd = cl * ((1.0 - r_vec) * cd0(y) / a0 + r_vec * cd10(y) / a10)
+        cm = cm0(y) + r_vec * (cm10(y) - cm0(y))
+        return q_vec * c**2 * cm, q_vec * c * (cl * np.cos(alpha_vec) + cd * np.sin(alpha_vec))
+
+    def distributed_torque(y):
+        x_ea = elastic_axis(y)
+        m_prime, n_prime = aero_vectorized(y)
+        c = chord(y)
+        return m_prime + n_prime * (x_ea - X_AC * c) - nf_vec * c**2 * (x_ea - fuel_cg_x(y))
+
+    # Build piecewise spline antiderivative for internal torque T(y)
+    ys_grid = np.unique(np.r_[np.linspace(0.0, L, 181), stations[(stations > 0.0) & (stations < L)]])
+    torque_spline = CubicSpline(ys_grid, np.array([distributed_torque(y) for y in ys_grid]), axis=0).antiderivative()
+
+    gear_loads = np.array([lc["n"] * GRAVITY * MAIN_GEAR_MASS / 2.0 for lc in load_cases])
+    gear_torque = -gear_loads * (elastic_axis(MAIN_GEAR_Y) - MAIN_GEAR_X * chord(MAIN_GEAR_Y))
+
+    def torque_T(y):
+        total_T = torque_spline(L) - torque_spline(y)
+        if y < MAIN_GEAR_Y:
+            total_T = total_T + gear_torque
+        return total_T
+
+    # Curvature and twist rate along the span
+    def curvature(y):
+        moments = np.array([lc["M"](y) for lc in load_cases])
+        return -load_factor * moments / (E * get_section(y)["Ixx"])
+
+    def twist_rate(y):
+        return load_factor * torque_T(y) / (G * get_section(y)["J"])
+
+    # Integrate tip deflection v(L) and tip twist theta(L)
+    breakpoints = [MAIN_GEAR_Y]
+    v_tip = quad_vec(lambda y: (L - y) * curvature(y), 0.0, L, points=breakpoints, epsabs=1e-7)[0]
+    theta_tip = np.degrees(quad_vec(twist_rate, 0.0, L, points=breakpoints, epsabs=1e-8)[0])
+
+    # Total structural wing-box mass (both wings)
+    box_mass = 2.0 * RHO_MATERIAL * quad(lambda y: get_section(y)["A_total"], 0.0, L, points=breakpoints)[0]
+
+    is_compliant = (np.max(np.abs(v_tip)) <= DEFL_LIMIT) and (np.max(np.abs(theta_tip)) <= THETA_LIMIT)
+
+    return {
+        "mode": f"Continuous: {n_str} stringer(s) per skin",
+        "t": t_wall,
+        "n_str": n_str,
+        "sec": get_section,
+        "ea": elastic_axis,
+        "torq": distributed_torque,
+        "T": torque_T,
+        "gt": gear_torque,
+        "curvature": curvature,
+        "twist_rate": twist_rate,
+        "v": v_tip,
+        "theta": theta_tip,
+        "mass": box_mass,
+        "passes": is_compliant,
+    }
+
+
+def compute_spanwise_deflection_and_twist(design, load_case_idx, y_grid):
+    """Computes full spanwise profiles v(y) [m] and theta(y) [deg] for a single load case."""
+    v_profile = np.zeros_like(y_grid)
+    theta_profile = np.zeros_like(y_grid)
+
+    for idx, y in enumerate(y_grid):
+        if y == 0.0:
+            continue
+        pts = [MAIN_GEAR_Y] if 0.0 < MAIN_GEAR_Y < y else []
+        v_profile[idx] = quad(lambda s: (y - s) * design["curvature"](s)[load_case_idx], 0.0, y, points=pts)[0]
+        theta_profile[idx] = np.degrees(quad(lambda s: design["twist_rate"](s)[load_case_idx], 0.0, y, points=pts)[0])
+
+    return v_profile, theta_profile
+
+
+# ==============================================================================
+# 6. PLOTTING FUNCTIONS
+# ==============================================================================
+
+def plot_spanwise_deflection_and_twist(selected_design, load_cases, y_grid):
+    """
+    Plots vertical deflection v(y) and twist angle theta(y) as a function of
+    spanwise coordinate y for the governing positive and negative load cases.
+    """
+    governing_indices = set()
+    for sign in (1, -1):
+        matching_ids = [i for i, lc in enumerate(load_cases) if sign * lc["n"] > 0]
+        governing_indices.add(max(matching_ids, key=lambda i: abs(selected_design["v"][i])))
+        governing_indices.add(max(matching_ids, key=lambda i: abs(selected_design["theta"][i])))
+
+    fig, (ax_v, ax_theta) = plt.subplots(2, 1, figsize=(10, 7.5), sharex=True)
+
+    for i in sorted(governing_indices):
+        v_y, theta_y = compute_spanwise_deflection_and_twist(selected_design, i, y_grid)
+        label = f"{load_cases[i]['name']} (n={load_cases[i]['n']:+.2f})"
+        ax_v.plot(y_grid, v_y, linewidth=2, label=label)
+        ax_theta.plot(y_grid, theta_y, linewidth=2, label=label)
+
+    ax_v.axhline(0.0, color="k", linewidth=0.8)
+    ax_v.axhline(DEFL_LIMIT, color="r", linestyle="--", linewidth=1.1, label=f"Limit (±{DEFL_LIMIT:.2f} m)")
+    ax_v.axhline(-DEFL_LIMIT, color="r", linestyle="--", linewidth=1.1)
+    ax_v.set_ylabel("Vertical Deflection $v(y)$ [m]")
+    ax_v.set_title(
+        f"Spanwise Deflection & Twist — {selected_design['mode']} "
+        f"(t = {selected_design['t']*1000:.2f} mm, Mass = {selected_design['mass']:.1f} kg)"
+    )
+    ax_v.grid(True, linestyle=":")
+    ax_v.legend(loc="best")
+
+    ax_theta.axhline(0.0, color="k", linewidth=0.8)
+    ax_theta.axhline(THETA_LIMIT, color="r", linestyle="--", linewidth=1.1, label=f"Limit (±{THETA_LIMIT:.1f}°)")
+    ax_theta.axhline(-THETA_LIMIT, color="r", linestyle="--", linewidth=1.1)
+    ax_theta.set_xlabel("Spanwise Position $y$ [m]")
+    ax_theta.set_ylabel("Twist Angle $\\theta(y)$ [deg]")
+    ax_theta.grid(True, linestyle=":")
+    ax_theta.legend(loc="best")
+
+    fig.tight_layout()
+
+
+def plot_all_results(designs, selected_design, load_cases, stations, cl0, cl10, cd0, cd10, cm0, cm10):
+    """Generates aerodynamic interpolation, stiffness, internal load, and deflection plots."""
+    Y = np.linspace(0.0, L, GRID_SIZE)
+
+    # 1. Aerodynamic spanwise interpolation verification
+    fig_aero, ax_aero = plt.subplots(3, 1, figsize=(9, 8), sharex=True)
+    for ax, f0, f10, ylabel in zip(ax_aero, [cl0, cd0, cm0], [cl10, cd10, cm10], ["cl", "ICd", "cm (c/4)"]):
+        ax.plot(Y, f0(Y), label="0 deg")
+        ax.plot(stations, f0(stations), "o", ms=2)
+        ax.plot(Y, f10(Y), label="10 deg")
+        ax.plot(stations, f10(stations), "o", ms=2)
+        ax.set_ylabel(ylabel)
+        ax.grid(True, linestyle=":")
+        ax.legend()
+    ax_aero[-1].set_xlabel("Spanwise Position $y$ [m]")
+    fig_aero.suptitle("XFLR5 Spanwise Aerodynamic Interpolation")
+    fig_aero.tight_layout()
+
+    # 2. Spanwise Ixx(y) and J(y) for all three candidate designs
+    for d in designs:
+        fig_stiff, ax_stiff = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
+        ax_stiff[0].plot(Y, [d["sec"](y)["Ixx"] for y in Y], color="tab:green")
+        ax_stiff[0].set_ylabel("$I_{xx}(y)$ [$\\mathrm{m^4}$]")
+        ax_stiff[0].set_title(f"Spanwise Stiffness — {d['mode']} (t = {d['t']*1000:.2f} mm)")
+        ax_stiff[0].grid(True, linestyle=":")
+
+        ax_stiff[1].plot(Y, [d["sec"](y)["J"] for y in Y], color="tab:purple")
+        ax_stiff[1].set_ylabel("$J(y)$ [$\\mathrm{m^4}$]")
+        ax_stiff[1].set_xlabel("Spanwise Position $y$ [m]")
+        ax_stiff[1].grid(True, linestyle=":")
+        fig_stiff.tight_layout()
+
+    # 3. Internal Force Diagrams S(y), M(y), T(y) for the selected design
+    fig_loads, ax_loads = plt.subplots(3, 1, figsize=(9, 8.5), sharex=True)
+    y_with_gear = np.unique(np.r_[Y, MAIN_GEAR_Y - 1e-8, MAIN_GEAR_Y])
+
+    for sign in (1, -1):
+        matching_ids = [i for i, lc in enumerate(load_cases) if sign * lc["n"] > 0]
+        for ax, key, unit in zip(ax_loads, ["S", "M", "T"], ["[N]", "[Nm]", "[Nm]"]):
+            gov_idx = max(
+                matching_ids,
+                key=lambda i: abs(selected_design["T"](0.0)[i] if key == "T" else load_cases[i][key](0.0)),
+            )
+            values = [
+                selected_design["T"](y)[gov_idx] if key == "T" else load_cases[gov_idx][key](y)
+                for y in y_with_gear
+            ]
+            ax.plot(y_with_gear, values, label=load_cases[gov_idx]["name"])
+            ax.set_ylabel(f"{key}(y) {unit}")
+            ax.grid(True, linestyle=":")
+            ax.legend()
+
+    ax_loads[0].set_title(f"Governing Limit Internal Loads — {selected_design['mode']}")
+    ax_loads[-1].set_xlabel("Spanwise Position $y$ [m]")
+    fig_loads.tight_layout()
+
+    # 4. Dedicated Deflection v(y) and Twist theta(y) vs. y Graph
+    plot_spanwise_deflection_and_twist(selected_design, load_cases, Y)
+
+    plt.show()
+
+
+# ==============================================================================
+# 7. MAIN EXECUTION & ITERATIVE DESIGN SEARCH
+# ==============================================================================
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-plots", action="store_true", help="Disable matplotlib plots")
+    args = parser.parse_args()
+
+    # Import XFLR5 aerodynamic tables
+    CL0, stations, cl0, cd0, cm0 = read_xflr5_export(0)
+    CL10, stations10, cl10, cd10, cm10 = read_xflr5_export(10)
+    assert np.allclose(stations, stations10), "Spanwise stations mismatch between 0 deg and 10 deg files."
+
+    # Verify cross-section formulas and compute planform integrals
+    L_box0 = (X_R - X_F) * C_ROOT
+    verify_section_equations(L_FS_ROOT, L_RS_ROOT, L_box0)
+
+    S_geom = 2.0 * quad(chord, 0.0, L)[0]
+    C2_int = 2.0 * quad(lambda y: chord(y) ** 2, 0.0, L)[0]
+
+    # Build sizing load cases
+    load_cases = build_load_cases(CL0, CL10, stations, cl0, cl10, cd0, cd10, cm0, cm10, S_geom, C2_int)
+
+    print("=== VERIFIED INPUTS ===")
+    print(f"MTOM: {MTOM:.0f} kg | ZFW: {OEM + PAYLOAD:.0f} kg | OEW: {OEM:.0f} kg | Fuel: {FUEL_FULL:.0f} kg")
+    print(f"Span b: {B:.3f} m | Root chord: {C_ROOT:.3f} m | Tip chord: {chord(L):.4f} m | S_ref: {S_REF:.3f} m^2")
+    print(f"CL0: {CL0:.5f} | CL10: {CL10:.5f} | Limit n: {N_POS:.4f} / {N_NEG:.1f} | Ultimate n: {SAFETY*N_POS:.4f} / {SAFETY*N_NEG:.1f}")
+    print(f"VC: {V_C_EAS:.2f} m/s EAS | VD: {V_D_EAS:.2f} m/s EAS | E: {E/1e9:.1f} GPa | G: {G/1e9:.1f} GPa")
+    print(f"Limits: Deflection <= {DEFL_LIMIT:.4f} m | Twist <= +/- {THETA_LIMIT:.1f} deg\n")
+
+    # Iterative grid search over wall thickness t and stringer count n
+    load_factor = SAFETY if STIFFNESS_AT_ULTIMATE else 1.0
+    compliant_designs = []
+    used_stringer_counts = set()
+
+    print("=== ITERATIVE SIZING SEARCH ===")
+    for t_wall in np.arange(T_MIN, T_MAX + T_STEP / 2.0, T_STEP):
+        for n_str in range(MIN_N, MAX_N + 1):
+            if n_str in used_stringer_counts:
+                continue
+
+            candidate = evaluate_design(
+                float(t_wall), n_str, load_cases, stations,
+                CL0, CL10, cl0, cl10, cd0, cd10, cm0, cm10,
+                C2_int, L_box0, load_factor
+            )
+
+            if candidate["passes"]:
+                compliant_designs.append(candidate)
+                used_stringer_counts.add(n_str)
+                print(
+                    f"[PASS] {candidate['mode']} | t = {candidate['t']*1000:.2f} mm | "
+                    f"Box mass = {candidate['mass']:.2f} kg | "
+                    f"Max tip v = {np.max(np.abs(candidate['v'])):.4f} m | "
+                    f"Max tip twist = {np.max(np.abs(candidate['theta'])):.4f} deg"
+                )
+                if len(compliant_designs) == 3:
+                    break
+
+        if len(compliant_designs) == 3:
+            break
+
+    if len(compliant_designs) < 3:
+        raise RuntimeError("Fewer than three compliant stringer configurations found within search bounds.")
+
+    # Cross-check quadrature accuracy for the three candidate designs
+    for d in compliant_designs:
+        for y_check in (0.0, L / 2.0):
+            direct_T = quad_vec(d["torq"], y_check, L, epsabs=1e-5)[0]
+            if y_check < MAIN_GEAR_Y:
+                direct_T = direct_T + d["gt"]
+            np.testing.assert_allclose(d["T"](y_check), direct_T, rtol=2e-4, atol=0.15)
+
+        iv = int(np.argmax(np.abs(d["v"])))
+        scalar_v = quad(lambda y: (L - y) * d["curvature"](y)[iv], 0.0, L, points=[MAIN_GEAR_Y], epsabs=1e-7)[0]
+        np.testing.assert_allclose(scalar_v, d["v"][iv], rtol=1e-6)
+
+    # Select the lightest compliant design
+    selected = min(compliant_designs, key=lambda d: d["mass"])
+
+    print("\n=== SELECTED PRELIMINARY DESIGN (LOWEST MASS) ===")
+    print(
+        f"{selected['mode']} | t = {selected['t']*1000:.2f} mm | "
+        f"Total stringers (both wings) = {4 * selected['n_str']} | "
+        f"Box mass = {selected['mass']:.2f} kg"
+    )
+
+    for sign in (1, -1):
+        matching_ids = [i for i, lc in enumerate(load_cases) if sign * lc["n"] > 0]
+        for prop, unit in [("v", "m"), ("theta", "deg")]:
+            gov_idx = max(matching_ids, key=lambda i: abs(selected[prop][i]))
+            lc = load_cases[gov_idx]
+            print(
+                f"Governing {prop} (sign={sign:+d}): {lc['name']} -> {selected[prop][gov_idx]:.4f} {unit} "
+                f"(Limit root S={lc['S'](0.0):.1f} N, M={lc['M'](0.0):.1f} Nm, T={selected['T'](0.0)[gov_idx]:.1f} Nm)"
+            )
+
+    if not args.no_plots:
+        plot_all_results(
+            compliant_designs, selected, load_cases,
+            stations, cl0, cl10, cd0, cd10, cm0, cm10
+        )
+
+
+if __name__ == "__main__":
+    main()
