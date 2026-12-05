@@ -106,8 +106,7 @@ W_wing = 0.06954 * W #wing weight
 m_mlg = 193.0 #main landing gear mass from WP3 (single leg mass!)
 y_mlg = 2.30 #spanwise location of mlg
 x_ac_frac = 0.25 #aerodynamic center frac.
-x_ea_frac = 0.425 #midpoint btwn. 0.15c and 0.70c for now, part 4 can't give a definitive
-#result yet bc we don't have a wing box shape.
+x_ea_frac = 0.4457 #value as taken from the centroid function of WP4.2
 #elastic (so shear) center frac. (the only one that is still a dummy)
 x_cg_frac = 0.4 #center of gravity frac.
 
