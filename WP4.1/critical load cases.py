@@ -2,7 +2,7 @@ import numpy as np, pandas as pd
 from scipy.interpolate import interp1d
 from scipy.integrate import quad
 
-F0  = "MainWing_a=0.00_v=10.00ms.txt"     # adjust path/names to yours
+F0  = "MainWing_a=0.00_v=10.00ms.txt"
 F10 = "MainWing_a=10.00_v=10.00ms.txt"
 
 # ---------- constants (report values) ----------
@@ -29,9 +29,10 @@ shape = (lambda y: c_f(y)**2) if MASS_DIST == "c2" else c_f
 I_shape = quad(shape, 0, b_half)[0]
 
 def root_loads(name, m, m_fuel_h, Ve, n):
-    W = m*g; q = 0.5*rho0*Ve**2
+    W = m*g
+    q = 0.5*rho0*Ve**2
     a = 10*(n*W/(q*S_ref) - CL0w)/(CL1w - CL0w); ar = np.radians(a)
-    I = lambda f0, f1: (lambda y: f0(y) + a/10*(f1(y)-f0(y)))
+    I = lambda f0, f1: (lambda y: f0(y) + a/10*(f1(y)-f0(y))) #lambda function to get the Cls
     Cl, Cd, Cm = I(CL0f,CL1f), I(CD0f,CD1f), I(CM0f,CM1f)
     Np = lambda y: q*c_f(y)*(Cl(y)*np.cos(ar) + Cd(y)*np.sin(ar))
     Mp = lambda y: q*c_f(y)**2*Cm(y)
@@ -39,7 +40,7 @@ def root_loads(name, m, m_fuel_h, Ve, n):
     qz = lambda y: Np(y) - wi(y)
     td = lambda y: (Mp(y) + Np(y)*(x_ea_f-x_ac_f)*c_f(y) - wi(y)*(x_ea_f-x_cg_f)*c_f(y))
     P  = n*m_mlg*g
-    T_mlg = P*(x_ea_f - x_mlg_f)*c_f(y_mlg)           # subtracted, same as your code
+    T_mlg = P*(x_ea_f - x_mlg_f)*c_f(y_mlg)
     S0 = quad(qz, 0, b_half)[0] - P
     M0 = quad(lambda y: y*qz(y), 0, b_half)[0] - P*y_mlg
     T0 = quad(td, 0, b_half)[0] - T_mlg
