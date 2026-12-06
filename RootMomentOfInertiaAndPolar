@@ -1,30 +1,35 @@
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 from scipy.interpolate import interp1d
-from scipy.integrate import quad
+from scipy.integrate import quad, cumulative_trapezoid
 
+#data Import & Interpolation
 # ==========================================
-# Part 1: Aerodynamic Data Import & Interpolation
-# ==========================================
+
 def load_xflr5_spanwise(filename):
-    # Skip the 20 metadata/header lines and read the 38 spanwise rows
     data = np.genfromtxt(filename, skip_header=20, max_rows=38)
 
-    # Keep only the right half-wing (y >= 0) for root-to-tip integration
     right_wing = data[data[:, 0] >= 0]
 
     y = right_wing[:, 0]
     chord = right_wing[:, 1]
     cl = right_wing[:, 3]
-    cd = right_wing[:, 4] + right_wing[:, 5]  # Total Cd = PCd + ICd
+    cd = right_wing[:, 4] + right_wing[:, 5]  # total Cd = profile Cd + induced Cd
     cm = right_wing[:, 7]                     # CmAirf@chord/4
     return y, chord, cl, cd, cm
 
 y0, c0, cl0, cd0, cm0 = load_xflr5_spanwise("MainWing_a=0.00_v=10.00ms.txt")
 y10, c10, cl10, cd10, cm10 = load_xflr5_spanwise("MainWing_a=10.00_v=10.00ms.txt")
 
-c_func = interp1d(y10, c10, kind="cubic", fill_value="extrapolate")
+# planform geometry constants
+b = 18.23                 # Total wingspan [m]
+b_half = b / 2.0          # Half-span [m] 
+c_root = 3.11             # Root chord [m]
+taper = 0.363             # Taper ratio c_tip / c_root [-]
+
+def c_func(y):
+    return c_root * (1.0 - (1.0 - taper) * np.asarray(y) / b_half)
+
 CL0_func = interp1d(y0, cl0, kind="cubic", fill_value="extrapolate")
 CL10_func = interp1d(y10, cl10, kind="cubic", fill_value="extrapolate")
 CD0_func = interp1d(y0, cd0, kind="cubic", fill_value="extrapolate")
@@ -32,19 +37,20 @@ CD10_func = interp1d(y10, cd10, kind="cubic", fill_value="extrapolate")
 Cm0_func = interp1d(y0, cm0, kind="cubic", fill_value="extrapolate")
 Cm10_func = interp1d(y10, cm10, kind="cubic", fill_value="extrapolate")
 
-# ==========================================
-# Part 2: Load Scaling
-# ==========================================
-b = 18.21
-b_half = b / 2.0  # 9.105 m
-S_ref = 2 * quad(c_func, 0, b_half)[0]
 
-n = 2.924          # Load factor [-]
-W = 85064.472      # Aircraft weight [N]
-V_e = 78.20        # Equivalent airspeed [m/s]
-q = 0.5 * 1.225 * V_e**2  # Dynamic pressure [Pa]
+# load scaling
+# ==========================================
+S_ref = 2.0 * quad(c_func, 0, b_half)[0]
 
-# 1. Wing design load coefficient
+n_limit = 2.924                 # Positive limit load factor [-]
+safety_factor = 1.5             # Ultimate safety factor [-]
+n = n_limit * safety_factor     # Ultimate load factor [-]
+
+W = 85064.472                   # Aircraft weight [N]
+V_e = 78.20                     # Equivalent airspeed [m/s]
+q = 0.5 * 1.225 * V_e**2        # Dynamic pressure [Pa]
+
+#wing design load coefficient
 CL_des = n * W / (q * S_ref)
 
 def cl0_weight(y):
@@ -53,14 +59,14 @@ def cl0_weight(y):
 def cl10_weight(y):
     return CL10_func(y) * c_func(y)
 
-CL0_wing = (2 / S_ref) * quad(cl0_weight, 0, b_half)[0]
-CL10_wing = (2 / S_ref) * quad(cl10_weight, 0, b_half)[0]
+CL0_wing = (2.0 / S_ref) * quad(cl0_weight, 0, b_half)[0]
+CL10_wing = (2.0 / S_ref) * quad(cl10_weight, 0, b_half)[0]
 
-# Required AoA from lift-curve slope
+# required AoA from lift-curve slope
 alpha_deg = 0.0 + (10.0 - 0.0) * (CL_des - CL0_wing) / (CL10_wing - CL0_wing)
 alpha_rad = np.radians(alpha_deg)
 
-# 2. Interpolate spanwise distributions at alpha_deg
+# 2. interpolate spanwise distributions at alpha_deg
 def make_coef_at_flight(c0_func, c10_func):
     def coef_func(y):
         return c0_func(y) + (alpha_deg / 10.0) * (c10_func(y) - c0_func(y))
@@ -70,7 +76,7 @@ Cl_des = make_coef_at_flight(CL0_func, CL10_func)
 Cd_des = make_coef_at_flight(CD0_func, CD10_func)
 Cm_des = make_coef_at_flight(Cm0_func, Cm10_func)
 
-# 3. Dimensional loads and pitching moment per unit span
+# 3. dimensional loads and pitching moment per unit span
 def L_prime(y):
     return q * c_func(y) * Cl_des(y)
 
@@ -80,16 +86,19 @@ def D_prime(y):
 def M_prime(y):  # at quarter-chord
     return q * (c_func(y)**2) * Cm_des(y)
 
-# 4. Normal force perpendicular to chord line
+# 4. normal force perpendicular to chord line
 def N_prime(y):
     return L_prime(y) * np.cos(alpha_rad) + D_prime(y) * np.sin(alpha_rad)
 
+
+# internal Loads integration
 # ==========================================
-# Part 3: Internal Loads Integration
-# ==========================================
+g = 9.81
 W_wing = 0.06954 * W  # Wing weight [N]
+m_mlg = 193.0         # Main landing gear mass (single leg) [kg]
+y_mlg = 2.30          # Spanwise location of MLG [m]
 x_ac_frac = 0.25      # Aerodynamic center fraction
-x_ea_frac = 0.30      # Elastic (shear) center fraction
+x_ea_frac = 0.425     # Elastic center fraction
 x_cg_frac = 0.40      # Center of gravity fraction
 
 def w_inertial(y):
@@ -104,64 +113,73 @@ def x_ea(y):
 def x_cg(y):
     return x_cg_frac * c_func(y)
 
+def x_mlg(y):
+    return 0.70 * c_func(y)  # mounted to rear spar at 0.70c
+
 def qz(y):
     return N_prime(y) - n * w_inertial(y)
 
 def t_dist(y):
     return M_prime(y) + N_prime(y) * (x_ea(y) - x_ac(y)) - n * w_inertial(y) * (x_ea(y) - x_cg(y))
 
-def S(y):  # Shear force [N]
-    return quad(qz, y, b_half)[0]
+# point load and torque for MLG at y = 2.30 m
+p_mlg = n * m_mlg * g
+t_mlg = n * m_mlg * g * (float(x_ea(y_mlg)) - float(x_mlg(y_mlg)))
 
-def M(y):  # Bending moment [N*m]
-    def moment_integrand(theta):
-        return (theta - y) * qz(theta)
-    return quad(moment_integrand, y, b_half)[0]
-
-def T(y):  # Torque [N*m]
-    return quad(t_dist, y, b_half)[0]
-
-# ==========================================
-# Part 4: Root Stiffness (Ixx_0 and Jxx_0) using Forward Euler Integration
-# ==========================================
-E = 73.1e9  # Young's modulus [Pa] (Aluminum 2024-T3)
-G = 28.0e9  # Shear modulus [Pa]
-
-v_max = 0.15 * b               # [m] (2.7315 m)
-phi_max = np.radians(10.0)     # [rad] (0.1745 rad)
-
+# evaluate distributed loads across the spanwise grid once
 N = 1000
 dy = b_half / N
 y_nodes = np.linspace(0, b_half, N + 1)
 
-def taper_func(y):
-    return 1.0 - (0.637 * y / 9.105) ** 3
+qz_nodes = qz(y_nodes)
+t_dist_nodes = t_dist(y_nodes)
 
-M_nodes = np.array([M(yi) for yi in y_nodes])
-T_nodes = np.array([T(yi) for yi in y_nodes])
+# integrate from tip (b_half) to root (0)
+S_dist_nodes = -cumulative_trapezoid(qz_nodes[::-1], y_nodes[::-1], initial=0.0)[::-1]
+S_nodes = np.where(y_nodes <= y_mlg, S_dist_nodes - p_mlg, S_dist_nodes)
+
+M_dist_nodes = -cumulative_trapezoid(S_dist_nodes[::-1], y_nodes[::-1], initial=0.0)[::-1]
+M_nodes = np.where(y_nodes <= y_mlg, M_dist_nodes - p_mlg * (y_mlg - y_nodes), M_dist_nodes)
+
+T_dist_nodes = -cumulative_trapezoid(t_dist_nodes[::-1], y_nodes[::-1], initial=0.0)[::-1]
+T_nodes = np.where(y_nodes <= y_mlg, T_dist_nodes - t_mlg, T_dist_nodes)
+
+
+# Root Stiffness (Ixx_0 and Jxx_0) using forward euler integration
+# ==========================================
+E = 73.1e9  # Young's modulus [Pa] 
+G = 28.0e9  # Shear modulus [Pa]
+
+v_max = 0.15 * b               # Max allowable tip deflection [m]
+theta_max = np.radians(10.0)   # Max allowable tip twist angle [rad]
+
+# Cubic taper scaling: (c(y) / c_root)^3
+def taper_func(y):
+    return (1.0 - (1.0 - taper) * np.asarray(y) / b_half) ** 3
+
 f_nodes = taper_func(y_nodes)
 
 # 1. Forward Euler for Bending (unit stiffness EI = 1)
-theta_tilde = np.zeros(N + 1)  # slope * EI
-v_tilde = np.zeros(N + 1)      # deflection * EI
+dv_dy_tilde = np.zeros(N + 1)  # bending slope * EI
+v_tilde = np.zeros(N + 1)      # vertical deflection * EI
 
 for i in range(N):
-    theta_tilde[i + 1] = theta_tilde[i] - (M_nodes[i] / f_nodes[i]) * dy
-    v_tilde[i + 1] = v_tilde[i] + theta_tilde[i] * dy
+    dv_dy_tilde[i + 1] = dv_dy_tilde[i] - (M_nodes[i] / f_nodes[i]) * dy
+    v_tilde[i + 1] = v_tilde[i] + dv_dy_tilde[i] * dy
 
 Ixx_0 = abs(v_tilde[-1]) / (E * v_max)
 
 # 2. Forward Euler for Torsion (unit stiffness GJ = 1)
-phi_tilde = np.zeros(N + 1)    # twist * GJ
+theta_tilde = np.zeros(N + 1)  # twist angle * GJ
 
 for i in range(N):
-    phi_tilde[i + 1] = phi_tilde[i] + (T_nodes[i] / f_nodes[i]) * dy
+    theta_tilde[i + 1] = theta_tilde[i] + (T_nodes[i] / f_nodes[i]) * dy
 
-Jxx_0 = abs(phi_tilde[-1]) / (G * phi_max)
+Jxx_0 = abs(theta_tilde[-1]) / (G * theta_max)
 
-# Actual deflection v(y) [m] and twist phi(y) [rad] distributions along span
+# actual deflection v(y) [m] and twist angle theta(y) [rad] distributions along span
 v_span = v_tilde / (E * Ixx_0)
-phi_span = phi_tilde / (G * Jxx_0)
+theta_span = theta_tilde / (G * Jxx_0)
 
 def Ixx(y):
     return Ixx_0 * taper_func(y)
@@ -169,29 +187,51 @@ def Ixx(y):
 def Jxx(y):
     return Jxx_0 * taper_func(y)
 
-# ==========================================
-# Print All Final Numerical Values
-# ==========================================
-print("=== PART 2: LOAD SCALING ===")
-print(f"Reference wing area (S_ref):            {S_ref:.4f} m^2")
-print(f"Dynamic pressure (q):                   {q:.4f} Pa")
-print(f"Design lift coefficient (CL_des):       {CL_des:.6f}")
-print(f"Global wing CL at alpha = 0 deg:        {CL0_wing:.6f}")
-print(f"Global wing CL at alpha = 10 deg:       {CL10_wing:.6f}")
-print(f"Required angle of attack (alpha):       {alpha_deg:.4f} deg ({alpha_rad:.6f} rad)")
 
-print("\n=== PART 3: ROOT INTERNAL LOADS ===")
-print(f"Wing weight (W_wing):                   {W_wing:.2f} N")
-print(f"Root shear force S(0):                  {S(0.0):.2f} N")
-print(f"Root bending moment M(0):               {M_nodes[0]:.2f} N*m")
-print(f"Root torsion torque T(0):               {T_nodes[0]:.2f} N*m")
+# print all final numerical values
+# ==========================================
 
-print("\n=== PART 4: ROOT STIFFNESS & DEFLECTION ===")
-print(f"Max allowable tip deflection (v_max):   {v_max:.4f} m")
-print(f"Max allowable tip twist (phi_max):      {np.degrees(phi_max):.4f} deg ({phi_max:.6f} rad)")
-print(f"Root bending moment of inertia (Ixx_0): {Ixx_0:.6e} m^4")
-print(f"Root torsion constant (Jxx_0):          {Jxx_0:.6e} m^4")
-print(f"Tip bending moment of inertia Ixx(b/2): {Ixx(b_half):.6e} m^4")
-print(f"Tip torsion constant Jxx(b/2):          {Jxx(b_half):.6e} m^4")
-print(f"Calculated tip deflection v(b/2):       {v_span[-1]:.4f} m")
-print(f"Calculated tip twist phi(b/2):          {np.degrees(phi_span[-1]):.4f} deg ({phi_span[-1]:.6f} rad)")
+print("\n=== ROOT INTERNAL LOADS ===")
+print(f"Wing weight (W_wing):                     {W_wing:.2f} N")
+print(f"MLG vertical load (p_mlg):                {p_mlg:.2f} N")
+print(f"MLG torque (t_mlg):                       {t_mlg:.2f} N*m")
+print(f"Root shear force S(0):                    {S_nodes[0]:.2f} N")
+print(f"Root bending moment M(0):                 {M_nodes[0]:.2f} N*m")
+print(f"Root torsion torque T(0):                 {T_nodes[0]:.2f} N*m")
+
+print("\n=== ROOT STIFFNESS & DEFLECTION ===")
+print(f"Max allowable tip deflection (v_max):     {v_max:.4f} m")
+print(f"Max allowable tip twist (theta_max):      {np.degrees(theta_max):.4f} deg ({theta_max:.6f} rad)")
+print(f"Root bending moment of inertia (Ixx_0):   {Ixx_0:.6e} m^4")
+print(f"Root torsion constant (Jxx_0):            {Jxx_0:.6e} m^4")
+print(f"Tip bending moment of inertia Ixx(b/2):   {Ixx(b_half):.6e} m^4")
+print(f"Tip torsion constant Jxx(b/2):            {Jxx(b_half):.6e} m^4")
+
+
+# separate graphs of required Ixx(y) and J(y) Over Half-Span
+# ==========================================
+# Minimum Required Bending Moment of Inertia I_xx(y)
+fig1, ax1 = plt.subplots(figsize=(8.5, 4.8), dpi=150)
+ax1.plot(y_nodes, Ixx(y_nodes) * 1e5, lw=2.2, color="#1f77b4", label=r"Required Bending Inertia $I_{xx}(y)$")
+ax1.set_xlabel("Spanwise Position $y$ [m]")
+ax1.set_ylabel(r"$I_{xx}(y)$ [$\times 10^{-5}\ \mathrm{m}^4$]")
+ax1.set_title(r"Minimum Required Bending Moment of Inertia $I_{xx}(y)$ Over Half-Span", fontweight="bold")
+ax1.set_xlim(0, b_half)
+ax1.grid(True, ls=":", alpha=0.7)
+ax1.legend(loc="upper right")
+fig1.tight_layout()
+fig1.savefig("required_Ixx.png", dpi=150)
+
+# Minimum Required Torsional Constant J(y)
+fig2, ax2 = plt.subplots(figsize=(8.5, 4.8), dpi=150)
+ax2.plot(y_nodes, Jxx(y_nodes) * 1e5, lw=2.2, color="#d62728", label=r"Required Torsional Constant $J(y)$")
+ax2.set_xlabel("Spanwise Position $y$ [m]")
+ax2.set_ylabel(r"$J(y)$ [$\times 10^{-5}\ \mathrm{m}^4$]")
+ax2.set_title(r"Minimum Required Torsional Constant $J(y)$ Over Half-Span", fontweight="bold")
+ax2.set_xlim(0, b_half)
+ax2.grid(True, ls=":", alpha=0.7)
+ax2.legend(loc="upper right")
+fig2.tight_layout()
+fig2.savefig("required_J.png", dpi=150)
+
+plt.show()
