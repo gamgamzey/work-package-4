@@ -101,8 +101,15 @@ x_ac_frac = 0.25      # Aerodynamic center fraction
 x_ea_frac = 0.425     # Elastic center fraction
 x_cg_frac = 0.40      # Center of gravity fraction
 
+#added fuel mass
+W_fuel = 2584.0 * g             # fuel, both wings, MTOM
+W_mass = W_wing + W_fuel
+
+#Overleaf for all functions below!
+
+#distributing weight of wing along chord
 def w_inertial(y):
-    return (W_wing / S_ref) * c_func(y)
+    return (W_mass / S_ref) * c_func(y)
 
 def x_ac(y):
     return x_ac_frac * c_func(y)
