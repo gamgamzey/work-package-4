@@ -37,6 +37,7 @@ Cm10_func = interp1d(y10, cm10, kind="cubic", fill_value="extrapolate")
 
 #part 2: Load Scaling
 
+#dummy values (where do i get the rest of these from?)
 b_half = 9.10
 b = 2 * b_half
 S_ref = 2 * quad(c_func, 0, b_half)[0] #Overleaf!
@@ -44,9 +45,9 @@ S_ref = 2 * quad(c_func, 0, b_half)[0] #Overleaf!
 #NOTE TO SELF: the quad function returns a tuple, gotta take the first item
 
 #TODO: how do i get these dummy values? Anna said they'll come later
-n = -1 #load factor
+n = 2.924 #load factor
 W = 85064.472 #aircraft weight
-V_e = 97.2 #equivalent speed, might change
+V_e = 78.20 #equivalent speed, might change
 q = 1/2 * 1.225 * V_e**2 #dynamic pressure
 
 #1. wing design load coefficient
@@ -106,7 +107,7 @@ m_mlg = 193.0 #main landing gear mass from WP3 (single leg mass!)
 y_mlg = 2.30 #spanwise location of mlg
 x_ac_frac = 0.25 #aerodynamic center frac.
 x_ea_frac = 0.4457 #value as taken from the centroid function of WP4.2
-#elastic (so shear) center frac. (the only one that is still a dummy)
+#elastic (so shear) center frac. (subject to change later)
 x_cg_frac = 0.4 #center of gravity frac.
 
 #Overleaf for all functions below!
