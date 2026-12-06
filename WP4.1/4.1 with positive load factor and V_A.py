@@ -110,11 +110,15 @@ x_ea_frac = 0.4457 #value as taken from the centroid function of WP4.2
 #elastic (so shear) center frac. (subject to change later)
 x_cg_frac = 0.4 #center of gravity frac.
 
+#added fuel mass
+W_fuel = 2584.0 * g             # fuel, both wings, MTOM
+W_mass = W_wing + W_fuel
+
 #Overleaf for all functions below!
 
 #distributing weight of wing along chord
 def w_inertial(y):
-    return (W_wing / S_ref) * c_func(y)
+    return (W_mass / S_ref) * c_func(y)
 
 #pos. of values along chord
 def x_ac(y):
@@ -176,6 +180,18 @@ ax[2].plot(y_plot, T_plot); ax[2].set_ylabel("Torque [Nm]")
 ax[2].set_xlabel("y [m]")
 plt.tight_layout()
 plt.show()
+
+results = pd.DataFrame({
+    "y [m]": y_plot,
+    "Shear [N]": S_plot,
+    "Bending Moment [Nm]": M_plot,
+    "Torque [Nm]": T_plot,
+    "Lift per unit span [N/m]": [L_prime(y) for y in y_plot],
+    "Drag per unit span [N/m]": [D_prime(y) for y in y_plot],
+    "Normal Force per unit span [N/m]": [N_prime(y) for y in y_plot]
+})
+
+results.to_csv("loads_positive.csv", index=False)
 
 print("hey")
 #print(q)
