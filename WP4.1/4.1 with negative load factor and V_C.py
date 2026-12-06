@@ -193,5 +193,6 @@ results = pd.DataFrame({
 
 results.to_csv("loads_negative.csv", index=False)
 
-print("hey")
-#print(q)
+#print(M_plot.min())
+#print(T_plot.min())
+

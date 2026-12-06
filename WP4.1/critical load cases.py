@@ -5,11 +5,10 @@ from scipy.integrate import quad
 F0  = "MainWing_a=0.00_v=10.00ms.txt"
 F10 = "MainWing_a=10.00_v=10.00ms.txt"
 
-# ---------- constants (report values) ----------
+#constants
 b_half = 9.115; g = 9.80665; rho0 = 1.225
 m_wing_half = 301.5; m_fuel_half_mtom = 1292.0; m_mlg = 193.0; y_mlg = 2.30
 x_ac_f, x_ea_f, x_cg_f, x_mlg_f = 0.25, 0.4457, 0.40, 0.70
-MASS_DIST = "c2"      # "c2" (report 2.3.1 as described) or "c" (your original)
 
 def load(fn):
     d = np.genfromtxt(fn, skip_header=21, max_rows=38)   # 21, not 20: line 21 is the column header
@@ -25,7 +24,7 @@ CL0f, CL1f, CD0f, CD1f, CM0f, CM1f = (mk(y0,cl0), mk(y1,cl1), mk(y0,cd0), mk(y1,
 S_ref = 2*quad(c_f, 0, b_half)[0]
 CL0w  = 2/S_ref*quad(lambda y: CL0f(y)*c_f(y), 0, b_half)[0]
 CL1w  = 2/S_ref*quad(lambda y: CL1f(y)*c_f(y), 0, b_half)[0]
-shape = (lambda y: c_f(y)**2) if MASS_DIST == "c2" else c_f
+shape = lambda y: c_f(y)**2      # mass per unit span is proportional to c(y)^2
 I_shape = quad(shape, 0, b_half)[0]
 
 def root_loads(name, m, m_fuel_h, Ve, n):

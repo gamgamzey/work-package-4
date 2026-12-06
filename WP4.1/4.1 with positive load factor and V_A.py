@@ -193,5 +193,5 @@ results = pd.DataFrame({
 
 results.to_csv("loads_positive.csv", index=False)
 
-print("hey")
-#print(q)
+#print(T_plot.max())
+
