@@ -1,0 +1,326 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# WING GEOMETRY & TRAPEZOID DIMENSIONS
+# ==========================================
+# Wing planform dimensions 
+c_root = 3.11          # Root chord [m]
+taper = 0.363          # Taper ratio c_tip / c_root [-]
+c_tip = c_root * taper # Tip chord [m] (1.12893 m)
+semi_span = 9.115      # Half-span b_half [m]
+b = 2.0 * semi_span    # Full wingspan [m] (18.23 m)
+
+# Fixed spar locations & normalized trapezoid coordinates
+x_fs_norm = 0.1500
+x_rs_norm = 0.7000
+
+z_top_fs_norm = 0.059200
+z_bot_fs_norm = -0.059700
+h_fs_norm = 0.118900       # Height b [c]
+
+z_top_rs_norm = 0.052800
+z_bot_rs_norm = -0.030800
+h_rs_norm = 0.083600       # Height a [c]
+
+w_norm = 0.550000          # Horizontal width w [c]
+L_top_norm = 0.550037      # Top connector length [c]
+L_bot_norm = 0.550759      # Bottom connector length [c]
+perim_norm = 1.303296      # Perimeter [c]
+A_enc_norm = 0.055687      # Enclosed area [c^2]
+
+
+# REQUIRED STIFFNESS CONSTRAINTS AT ROOT
+# ==========================================
+Ixx_req = 5.8897e-05  # Required root bending moment of inertia [m^4]
+Jxx_req = 8.7597e-05  # Required root torsion constant [m^4]
+
+
+# SPANWISE CHORD & SECTION PROPERTIES
+# ==========================================
+def chord_at_y(y):
+    """Linear taper chord distribution c(y) from root (y=0) to tip (y=b/2)."""
+    return c_root - (c_root - c_tip) * (y / semi_span)
+
+
+def compute_section_properties(c, t, n_t, n_b, A_s):
+    """
+    Computes wingbox area, centroid (x_tilde, z_tilde), bending inertia I_xx,
+    and Bredt-Batho torsional constant J at local chord c using the exact
+    asymmetric trapezoid dimensions.
+    """
+    # Physical dimensions scaled by local chord c
+    L_B = w_norm * c
+    L_FS = h_fs_norm * c
+    L_RS = h_rs_norm * c
+    L_top = L_top_norm * c
+    L_bot = L_bot_norm * c
+
+    # Vertical positions relative to chordline (z = 0)
+    z_top_fs = z_top_fs_norm * c
+    z_bot_fs = z_bot_fs_norm * c
+    z_top_rs = z_top_rs_norm * c
+    z_bot_rs = z_bot_rs_norm * c
+
+    z_mid_fs = 0.5 * (z_top_fs + z_bot_fs)
+    z_mid_rs = 0.5 * (z_top_rs + z_bot_rs)
+    z_bar_top = 0.5 * (z_top_fs + z_top_rs)
+    z_bar_bot = 0.5 * (z_bot_fs + z_bot_rs)
+
+    # Component cross-sectional areas
+    A_skin_top = L_top * t
+    A_skin_bot = L_bot * t
+    A_fs = L_FS * t
+    A_rs = L_RS * t
+    A_st_t = n_t * A_s
+    A_st_b = n_b * A_s
+    A_total = A_skin_top + A_skin_bot + A_fs + A_rs + A_st_t + A_st_b
+
+    # Vertical centroid z_tilde (measured from chordline z = 0)
+    z_tilde = (
+        A_skin_top * z_bar_top +
+        A_skin_bot * z_bar_bot +
+        A_fs * z_mid_fs +
+        A_rs * z_mid_rs +
+        A_st_t * z_bar_top +
+        A_st_b * z_bar_bot
+    ) / A_total
+
+    # Chordwise centroid x_tilde (measured from LE)
+    x_pos_fs = x_fs_norm * c
+    x_pos_rs = x_rs_norm * c
+    x_mid = 0.5 * (x_pos_fs + x_pos_rs)
+
+    x_tilde = (
+        A_fs * x_pos_fs +
+        A_rs * x_pos_rs +
+        (A_skin_top + A_skin_bot + A_st_t + A_st_b) * x_mid
+    ) / A_total
+
+    # Distances from component centroids to horizontal neutral axis z_tilde
+    dz_top = z_bar_top - z_tilde
+    dz_bot = z_bar_bot - z_tilde
+    dz_fs = z_mid_fs - z_tilde
+    dz_rs = z_mid_rs - z_tilde
+
+    # Local bending inertia of inclined top and bottom skins
+    dz_span_top = z_top_rs - z_top_fs
+    dz_span_bot = z_bot_rs - z_bot_fs
+    I_top_local = (L_top * t * dz_span_top**2) / 12.0
+    I_bot_local = (L_bot * t * dz_span_bot**2) / 12.0
+
+    # Total area moment of inertia I_xx
+    I_xx = (
+        (I_top_local + A_skin_top * dz_top**2) +
+        (I_bot_local + A_skin_bot * dz_bot**2) +
+        (t * L_FS**3 / 12.0 + A_fs * dz_fs**2) +
+        (t * L_RS**3 / 12.0 + A_rs * dz_rs**2) +
+        A_st_t * dz_top**2 +
+        A_st_b * dz_bot**2
+    )
+
+    # Bredt-Batho closed-cell torsional constant J
+    A_enclosed = A_enc_norm * c**2
+    perimeter = perim_norm * c
+    J = (4.0 * A_enclosed**2 * t) / perimeter
+
+    return {
+        'A_total': A_total,
+        'I_xx': I_xx,
+        'J': J,
+        'L_B': L_B,
+        'L_FS': L_FS,
+        'L_RS': L_RS,
+        'z_tilde': z_tilde,
+        'x_tilde': x_tilde
+    }
+
+
+def compute_spanwise_distributions(y_arr, opt):
+    """Evaluates spanwise distributions along the half-span in vectorized form."""
+    c_arr = chord_at_y(y_arr)
+    sec = compute_section_properties(c_arr, opt['t'], opt['n_t'], opt['n_b'], opt['A_s'])
+
+    taper_cube = (c_arr / c_root)**3
+    Ixx_req_span = Ixx_req * taper_cube
+    J_req_span = Jxx_req * taper_cube
+
+    return {
+        'c': c_arr,
+        'Ixx_exact': sec['I_xx'],
+        'Ixx_req_span': Ixx_req_span,
+        'J_exact': sec['J'],
+        'J_req_span': J_req_span,
+        'L_B': sec['L_B'],
+        'L_FS': sec['L_FS'],
+        'L_RS': sec['L_RS'],
+        'z_tilde': sec['z_tilde'],
+        'x_tilde': sec['x_tilde']
+    }
+
+
+# DESIGN SPACE & SELECTION OF 3 OPTIONS
+# ==========================================
+t_vals = np.arange(0.0005, 0.0051, 0.0001)         # 0.50 mm to 5.00 mm (0.1 mm step)
+n_t_vals = np.arange(0, 11, 1)                     # 0 to 10 top stringers
+n_b_vals = np.arange(0, 11, 1)                     # 0 to 10 bottom stringers
+A_s_vals = np.arange(50e-6, 301e-6, 25e-6)         # 50 mm^2 to 300 mm^2
+
+T_g, NT_g, NB_g = np.meshgrid(t_vals, n_t_vals, n_b_vals, indexing='ij')
+
+# Define the three distinct stringer philosophies (unchanged)
+philosophies = [
+    ("Option 1: Zero Stringers (Unstiffened Skin)", (NT_g == 0) & (NB_g == 0)),
+    ("Option 2: Bottom Stringers Only (n_t = 0, n_b > 0)", (NT_g == 0) & (NB_g > 0)),
+    ("Option 3: Symmetric Stringers (n_t = n_b > 0)", (NT_g > 0) & (NT_g == NB_g))
+]
+
+# Find the shared A_s value that minimizes total combined material area across all 3 options
+best_shared_As = None
+best_combined_area = np.inf
+selected_configs = []
+
+for A_s_cand in A_s_vals:
+    props = compute_section_properties(c_root, T_g, NT_g, NB_g, A_s_cand)
+    base_valid = (props['I_xx'] >= Ixx_req) & (props['J'] >= Jxx_req)
+
+    cand_configs = []
+    combined_area = 0.0
+    all_feasible = True
+
+    for label, rule_mask in philosophies:
+        valid = base_valid & rule_mask
+        if not np.any(valid):
+            all_feasible = False
+            break
+        idx_min = int(np.argmin(np.where(valid, props['A_total'], np.inf)))
+        area_val = float(props['A_total'].ravel()[idx_min])
+        combined_area += area_val
+        cand_configs.append({
+            'label': label,
+            'x_fs': x_fs_norm,
+            'x_rs': x_rs_norm,
+            't': float(T_g.ravel()[idx_min]),
+            'n_t': int(NT_g.ravel()[idx_min]),
+            'n_b': int(NB_g.ravel()[idx_min]),
+            'A_s': float(A_s_cand),
+            'A_total': area_val,
+            'I_xx': float(props['I_xx'].ravel()[idx_min]),
+            'J': float(props['J'].ravel()[idx_min]),
+            'L_B': float(props['L_B']),
+            'L_FS': float(props['L_FS']),
+            'L_RS': float(props['L_RS']),
+            'z_tilde': float(props['z_tilde'].ravel()[idx_min]),
+            'x_tilde': float(props['x_tilde'].ravel()[idx_min])
+        })
+
+    if all_feasible and combined_area < best_combined_area:
+        best_combined_area = combined_area
+        best_shared_As = float(A_s_cand)
+        selected_configs = cand_configs
+
+if best_shared_As is None:
+    print("WARNING: No single shared A_s satisfied all three design philosophies.")
+
+
+# RESULTS & SPANWISE PLOTS
+# ==========================================
+y_span = np.linspace(0.0, semi_span, 200)
+colors = ['#1f77b4', '#2ca02c', '#d62728']
+styles = ['-', '--', '-.']
+
+if selected_configs:
+    print(f"Shared Single Stringer Area (A_s): {best_shared_As*1e6:.1f} mm^2 ({best_shared_As:.6e} m^2)")
+
+for cfg in selected_configs:
+    print(f"\n=== {cfg['label']} ===")
+    print(f"Front Spar (x/c):    {cfg['x_fs']:.4f}")
+    print(f"Rear Spar (x/c):     {cfg['x_rs']:.4f}")
+    print(f"t:                   {cfg['t']*1000:.2f} mm ({cfg['t']:.6f} m)")
+    print(f"L_B:                 {cfg['L_B']:.6f} m")
+    print(f"L_FS:                {cfg['L_FS']:.6f} m")
+    print(f"L_RS:                {cfg['L_RS']:.6f} m")
+    print(f"z_tilde (from c):    {cfg['z_tilde']:.6f} m ({cfg['z_tilde']/c_root:.6f} c)")
+    print(f"x_tilde (from LE):   {cfg['x_tilde']:.6f} m ({cfg['x_tilde']/c_root:.4f} c)")
+    print(f"n_t:                 {cfg['n_t']}")
+    print(f"n_b:                 {cfg['n_b']}")
+    print(f"A_s (single):        {cfg['A_s']*1e6:.1f} mm^2 ({cfg['A_s']:.6e} m^2)")
+    print("--------------------------------------------------")
+    print(f"Total Material Area: {cfg['A_total']*1e4:.4f} cm^2")
+    print(f"Achieved Root I_xx:  {cfg['I_xx']:.6e} m^4 (Req: {Ixx_req:.6e})")
+    print(f"Achieved Root J:     {cfg['J']:.6e} m^4 (Req: {Jxx_req:.6e})")
+
+if selected_configs:
+    # ---------------------------------------------------------
+    # FIGURE 1: Bending Inertia I_xx(y) and Torsional Constant J(y)
+    # ---------------------------------------------------------
+    fig1, axes1 = plt.subplots(2, 1, figsize=(9.5, 7.6), dpi=150, sharex=True)
+
+    for cfg, col, ls in zip(selected_configs, colors, styles):
+        sd = compute_spanwise_distributions(y_span, cfg)
+        short_lbl = f"{cfg['label']} (t={cfg['t']*1000:.1f}mm, n_t={cfg['n_t']}, n_b={cfg['n_b']})"
+        axes1[0].plot(y_span, sd['Ixx_exact'] * 1e5, linestyle=ls, linewidth=2.2, color=col, label=short_lbl)
+        axes1[1].plot(y_span, sd['J_exact'] * 1e4, linestyle=ls, linewidth=2.2, color=col, label=short_lbl)
+
+    sd_ref = compute_spanwise_distributions(y_span, selected_configs[0])
+    axes1[0].plot(
+        y_span, sd_ref['Ixx_req_span'] * 1e5,
+        linestyle=':', linewidth=1.8, color='black',
+        label=r'Required Spanwise $I_{xx,\mathrm{req}}(y) = I_{xx,0}(c(y)/c_{\mathrm{root}})^3$'
+    )
+    axes1[0].set_ylabel(r'$I_{xx}(y)$ [$\times 10^{-5}\ \mathrm{m}^4$]', fontsize=10)
+    axes1[0].set_title(
+        rf'Figure 1: Spanwise Wingbox Stiffnesses ($A_s = {best_shared_As*1e6:.0f}\ \mathrm{{mm}}^2$ across all options)',
+        fontsize=11.5, fontweight='bold'
+    )
+    axes1[0].grid(True, linestyle=':', alpha=0.7)
+    axes1[0].legend(fontsize=8.2)
+
+    axes1[1].plot(
+        y_span, sd_ref['J_req_span'] * 1e4,
+        linestyle=':', linewidth=1.8, color='black',
+        label=r'Required Spanwise $J_{\mathrm{req}}(y) = J_{0}(c(y)/c_{\mathrm{root}})^3$'
+    )
+    axes1[1].set_xlabel('Spanwise Position $y$ [m]', fontsize=10)
+    axes1[1].set_ylabel(r'$J(y)$ [$\times 10^{-4}\ \mathrm{m}^4$]', fontsize=10)
+    axes1[1].set_xlim(0, semi_span)
+    axes1[1].grid(True, linestyle=':', alpha=0.7)
+    axes1[1].legend(fontsize=8.2)
+
+    fig1.tight_layout()
+
+    # FIGURE 2: Wingbox Dimensions, z_tilde(y), and x_tilde(y)
+    # ---------------------------------------------------------
+    fig2, axes2 = plt.subplots(3, 1, figsize=(9.5, 9.8), dpi=150, sharex=True)
+
+    x_mid_arr = 0.5 * (x_fs_norm + x_rs_norm) * sd_ref['c']
+
+    axes2[0].plot(y_span, sd_ref['L_B'], linewidth=2.2, color='#1f77b4', label=r'Box Width $L_B(y) = 0.55\,c(y)$')
+    axes2[0].plot(y_span, sd_ref['L_FS'], linewidth=2.2, color='#d62728', label=r'Front Spar Height $L_{\mathrm{FS}}(y) = 0.1189\,c(y)$')
+    axes2[0].plot(y_span, sd_ref['L_RS'], linewidth=2.2, color='#ff7f0e', label=r'Rear Spar Height $L_{\mathrm{RS}}(y) = 0.0836\,c(y)$')
+    axes2[0].set_ylabel('Dimension [m]', fontsize=10)
+    axes2[0].set_title(
+        r'Figure 2: Spanwise Wingbox Dimensions and Centroid Shifts ($\tilde{z}$, $\tilde{x}$)',
+        fontsize=11.5, fontweight='bold'
+    )
+    axes2[0].grid(True, linestyle=':', alpha=0.7)
+    axes2[0].legend(fontsize=8.5)
+
+    for cfg, col, ls in zip(selected_configs, colors, styles):
+        sd = compute_spanwise_distributions(y_span, cfg)
+        axes2[1].plot(y_span, sd['z_tilde'], linestyle=ls, linewidth=2.1, color=col, label=cfg['label'])
+        axes2[2].plot(y_span, sd['x_tilde'], linestyle=ls, linewidth=2.1, color=col, label=cfg['label'])
+
+    axes2[1].axhline(0.0, linestyle=':', linewidth=1.3, color='#7f7f7f', label='Chordline ($z = 0$)')
+    axes2[1].set_ylabel(r'Vertical Centroid $\tilde{z}(y)$ [m]', fontsize=10)
+    axes2[1].grid(True, linestyle=':', alpha=0.7)
+    axes2[1].legend(fontsize=8.2)
+
+    axes2[2].plot(y_span, x_mid_arr, ':', linewidth=1.5, color='#7f7f7f', label=r'Geometric Mid-Chord $0.425\,c(y)$')
+    axes2[2].set_xlabel('Spanwise Position $y$ [m]', fontsize=10)
+    axes2[2].set_ylabel(r'Chordwise Centroid $\tilde{x}(y)$ [m]', fontsize=10)
+    axes2[2].set_xlim(0, semi_span)
+    axes2[2].grid(True, linestyle=':', alpha=0.7)
+    axes2[2].legend(fontsize=8.2)
+
+    fig2.tight_layout()
+    plt.show()
