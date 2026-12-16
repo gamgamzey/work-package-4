@@ -11,7 +11,7 @@ m_wing_half = 301.5; m_fuel_half_mtom = 1292.0; m_mlg = 193.0; y_mlg = 2.30
 x_ac_f, x_ea_f, x_cg_f, x_mlg_f = 0.25, 0.4457, 0.40, 0.70
 
 def load(fn):
-    d = np.genfromtxt(fn, skip_header=21, max_rows=38)  
+    d = np.genfromtxt(fn, skip_header=21, max_rows=38)
     r = d[d[:, 0] >= 0]
     return r[:,0], r[:,1], r[:,3], r[:,4]+r[:,5], r[:,7]
 
